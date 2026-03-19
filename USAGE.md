@@ -109,6 +109,17 @@ Log dir: /home/yourname/.train-scheduler/runs/job_000003
 ts ps
 ```
 
+默认会显示：
+
+- 所有未结束任务（如 `PENDING` / `RUNNING` / `CANCELING`）
+- 最近 5 条已结束历史（如 `SUCCEEDED` / `FAILED` / `CANCELED`）
+
+如果你想查看完整历史：
+
+```bash
+ts ps --all
+```
+
 示例输出：
 
 ```text

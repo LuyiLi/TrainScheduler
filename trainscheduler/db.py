@@ -117,6 +117,34 @@ def list_jobs(limit: int = 50) -> list[Job]:
     return [Job.from_row(row) for row in rows]
 
 
+def list_jobs_for_ps(history_limit: int = 5) -> list[Job]:
+    with connect_db() as conn:
+        active_rows = conn.execute(
+            """
+            SELECT *
+            FROM jobs
+            WHERE status IN ('PENDING', 'RUNNING', 'CANCELING')
+            ORDER BY id DESC
+            """
+        ).fetchall()
+        history_rows = conn.execute(
+            """
+            SELECT *
+            FROM jobs
+            WHERE status IN ('SUCCEEDED', 'FAILED', 'CANCELED')
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (history_limit,),
+        ).fetchall()
+
+    jobs_by_id: dict[int, Job] = {}
+    for row in [*active_rows, *history_rows]:
+        job = Job.from_row(row)
+        jobs_by_id[job.id] = job
+    return sorted(jobs_by_id.values(), key=lambda job: job.id, reverse=True)
+
+
 def get_active_job() -> Job | None:
     with connect_db() as conn:
         row = conn.execute(

@@ -167,6 +167,31 @@ class TrainSchedulerIntegrationTests(unittest.TestCase):
         self.assertEqual(row["cancel_requested"], 1)
         self.assertIn(row["error_message"], {"Canceled by user", "Recovered as canceled after daemon restart"})
 
+    def test_ps_shows_only_recent_five_finished_jobs_by_default(self) -> None:
+        self.write_script(
+            "quick.py",
+            """
+            import sys
+            print(f'quick job {sys.argv[1]}', flush=True)
+            """,
+        )
+
+        for idx in range(1, 8):
+            self.run_ts(["python3", "quick.py", str(idx)])
+
+        self.wait_for_status(7, {"SUCCEEDED"}, timeout=20)
+
+        ps_result = self.run_ts(["ps"])
+        self.assertIn("5 most recent finished jobs", ps_result.stdout)
+        self.assertNotIn("python3 quick.py 1", ps_result.stdout)
+        self.assertNotIn("python3 quick.py 2", ps_result.stdout)
+        for idx in range(3, 8):
+            self.assertIn(f"python3 quick.py {idx}", ps_result.stdout)
+
+        all_result = self.run_ts(["ps", "--all"])
+        for idx in range(1, 8):
+            self.assertIn(f"python3 quick.py {idx}", all_result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -19,7 +19,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ts", description="A lightweight local training scheduler")
     subparsers = parser.add_subparsers(dest="subcommand")
 
-    subparsers.add_parser("ps", help="List jobs")
+    ps_parser = subparsers.add_parser("ps", help="List jobs")
+    ps_parser.add_argument("--all", action="store_true", help="Show full job history")
 
     show_parser = subparsers.add_parser("show", help="Show job details")
     show_parser.add_argument("job_id", type=int)
@@ -98,9 +99,9 @@ def submit_command(command: list[str]) -> int:
     return 0
 
 
-def cmd_ps() -> int:
+def cmd_ps(show_all: bool = False) -> int:
     db.init_db()
-    jobs = db.list_jobs(limit=100)
+    jobs = db.list_jobs(limit=1000) if show_all else db.list_jobs_for_ps(history_limit=5)
     if not jobs:
         print("No jobs found.")
         return 0
@@ -108,6 +109,8 @@ def cmd_ps() -> int:
     for job in jobs:
         pid = str(job.pid) if job.pid else "-"
         print(f"{job.id:<6}{job.status:<12}{pid:<8}{job.submit_time:<26}{job.command_text}")
+    if not show_all:
+        print("\nShowing all active jobs and the 5 most recent finished jobs. Use 'ts ps --all' to show full history.")
     return 0
 
 
@@ -238,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.subcommand == "ps":
-        return cmd_ps()
+        return cmd_ps(show_all=args.all)
     if args.subcommand == "show":
         return cmd_show(args.job_id)
     if args.subcommand == "logs":
