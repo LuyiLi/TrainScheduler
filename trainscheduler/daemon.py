@@ -5,6 +5,7 @@ import atexit
 import signal
 import sys
 import time
+import traceback
 from datetime import datetime
 
 from trainscheduler import db
@@ -83,7 +84,7 @@ def daemon_loop(once: bool = False) -> int:
                     cancel_at = None
                 if cancel_at is not None and time.time() - cancel_at >= CANCEL_GRACE_SECONDS:
                     terminate_process_group(active_job.pid, force=True)
-            elif active_job.pid and not pid_is_alive(active_job.pid):
+            elif not active_job.pid or not pid_is_alive(active_job.pid):
                 now = utc_now()
                 final_status = "CANCELED" if active_job.cancel_requested else "FAILED"
                 message = (
@@ -106,7 +107,25 @@ def daemon_loop(once: bool = False) -> int:
                 break
             time.sleep(1)
             continue
-        run_job(job)
+        try:
+            run_job(job)
+        except Exception:  # pragma: no cover - defensive guard for daemon robustness
+            traceback.print_exc()
+            current = db.get_job(job.id)
+            if current is not None and current.status in {"RUNNING", "CANCELING"}:
+                now = utc_now()
+                final_status = "CANCELED" if current.cancel_requested else "FAILED"
+                message = (
+                    "Canceled after daemon caught an unexpected runner error"
+                    if current.cancel_requested
+                    else "Daemon caught an unexpected runner error"
+                )
+                db.update_job_fields(
+                    current.id,
+                    status=final_status,
+                    end_time=now,
+                    error_message=message,
+                )
         if once:
             break
     return 0

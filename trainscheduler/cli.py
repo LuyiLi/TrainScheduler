@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -45,6 +46,50 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _validate_submitted_command(command: list[str], env: dict[str, str]) -> str | None:
+    if not command:
+        return "No command provided."
+
+    executable = command[0].strip()
+    if not executable:
+        return "No executable provided. Please pass a full command, for example: ts python train.py"
+
+    if executable.startswith("-"):
+        return (
+            f"The command starts with '{executable}', which looks like an option instead of an executable. "
+            "It looks like you may not have passed the full command. Example: ts python train.py --epochs 10"
+        )
+
+    if executable in {"&&", "||", "|", ";"}:
+        return (
+            "The submitted command starts with shell syntax instead of an executable. "
+            "If you need shell features, wrap the full command with bash -lc '...'."
+        )
+
+    if "/" in executable:
+        candidate = Path(executable).expanduser()
+        if not candidate.is_absolute():
+            candidate = Path.cwd() / candidate
+        if not candidate.exists():
+            return f"Executable not found: {executable}"
+        if candidate.is_dir():
+            return f"Executable path is a directory, not a command: {executable}"
+        if not os.access(candidate, os.X_OK):
+            return (
+                f"Executable is not runnable: {executable}. "
+                "If this is a script, invoke it via an interpreter such as: ts bash script.sh or ts python script.py"
+            )
+        return None
+
+    resolved = shutil.which(executable, path=env.get("PATH"))
+    if resolved is None:
+        return (
+            f"Executable '{executable}' was not found in PATH. "
+            "If this relies on shell syntax or shell builtins, use bash -lc '...'."
+        )
+    return None
+
+
 def ensure_daemon_running() -> None:
     ensure_app_dirs()
     if DAEMON_PID_PATH.exists():
@@ -86,11 +131,14 @@ def ensure_daemon_running() -> None:
 
 
 def submit_command(command: list[str]) -> int:
-    if not command:
-        print("No command provided.", file=sys.stderr)
+    env = dict(os.environ)
+    validation_error = _validate_submitted_command(command, env)
+    if validation_error is not None:
+        print(validation_error, file=sys.stderr)
         return 1
+
     db.init_db()
-    job = db.create_job(command=command, cwd=str(Path.cwd().resolve()), env=dict(os.environ))
+    job = db.create_job(command=command, cwd=str(Path.cwd().resolve()), env=env)
     ensure_daemon_running()
     print(f"Job submitted: {job.id}")
     print(f"Status: {job.status}")

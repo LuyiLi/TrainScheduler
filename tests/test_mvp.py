@@ -45,6 +45,16 @@ class TrainSchedulerIntegrationTests(unittest.TestCase):
             check=check,
         )
 
+    def run_python(self, code: str, *, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, '-c', code],
+            cwd=str(cwd or self.project_dir),
+            env=self.env,
+            text=True,
+            capture_output=True,
+            check=check,
+        )
+
     def scheduler_db_path(self) -> Path:
         return self.home_dir / ".train-scheduler" / "jobs.db"
 
@@ -191,6 +201,38 @@ class TrainSchedulerIntegrationTests(unittest.TestCase):
         all_result = self.run_ts(["ps", "--all"])
         for idx in range(1, 8):
             self.assertIn(f"python3 quick.py {idx}", all_result.stdout)
+
+
+    def test_invalid_command_is_rejected_before_submission(self) -> None:
+        invalid_result = self.run_ts(["run", "--", "-S"], check=False)
+        self.assertNotEqual(invalid_result.returncode, 0)
+        self.assertIn("looks like an option instead of an executable", invalid_result.stderr)
+        self.assertFalse(self.scheduler_db_path().exists(), "invalid command should be rejected before any job is created")
+
+    def test_daemon_survives_invalid_job_already_present_in_db(self) -> None:
+        self.run_python(
+            "from trainscheduler import db; db.init_db(); db.create_job(['-S'], cwd='{}', env={{'PATH': ''}})".format(self.project_dir)
+        )
+
+        daemon_result = self.run_ts(["daemon", "start"])
+        self.assertIn("Daemon is running", daemon_result.stdout)
+
+        row1 = self.wait_for_status(1, {"FAILED"}, timeout=20)
+        self.assertIn("Failed to start process", row1["error_message"])
+
+        status_result = self.run_ts(["daemon", "status"])
+        self.assertEqual(status_result.returncode, 0)
+        self.assertIn("Daemon is running", status_result.stdout)
+
+        self.write_script(
+            "quick_after_failure.py",
+            """
+            print('still works', flush=True)
+            """,
+        )
+        self.run_ts(["python3", "quick_after_failure.py"])
+        row2 = self.wait_for_status(2, {"SUCCEEDED"}, timeout=20)
+        self.assertEqual(row2["status"], "SUCCEEDED")
 
 
 if __name__ == "__main__":

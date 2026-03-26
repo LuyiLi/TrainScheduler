@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import time
 from pathlib import Path
@@ -28,6 +27,34 @@ def _update_meta(job: Job, extra: dict[str, object]) -> None:
     write_json(meta_path, base)
 
 
+def _finish_job_after_start_failure(job: Job, exc: BaseException) -> None:
+    now = utc_now()
+    refreshed = db.get_job(job.id) or job
+    error_message = f"Failed to start process: {exc}"
+    final_status = STATUS_CANCELED if refreshed.cancel_requested else STATUS_FAILED
+    if refreshed.cancel_requested:
+        error_message = f"Canceled before process started: {exc}"
+    db.update_job_fields(
+        job.id,
+        status=final_status,
+        end_time=now,
+        pid=None,
+        exit_code=None,
+        error_message=error_message,
+    )
+    finished = db.get_job(job.id)
+    if finished:
+        _update_meta(
+            finished,
+            {
+                "status": finished.status,
+                "end_time": finished.end_time,
+                "exit_code": finished.exit_code,
+                "error_message": finished.error_message,
+            },
+        )
+
+
 def run_job(job: Job) -> None:
     command = json.loads(job.command_json)
     env = load_env_json(job.env_json)
@@ -35,14 +62,20 @@ def run_job(job: Job) -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
     with log_path.open("ab") as log_file:
-        process = subprocess.Popen(
-            command,
-            cwd=job.cwd,
-            env=env,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        try:
+            process = subprocess.Popen(
+                command,
+                cwd=job.cwd,
+                env=env,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        except Exception as exc:
+            log_file.write(f"[train-scheduler] failed to start command: {exc}\n".encode("utf-8", errors="replace"))
+            log_file.flush()
+            _finish_job_after_start_failure(job, exc)
+            return
 
         db.update_job_fields(job.id, pid=process.pid)
         current = db.get_job(job.id)
